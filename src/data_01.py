@@ -1,12 +1,10 @@
 from pathlib import Path
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
 import statsmodels.api as sm
 from statsmodels.tsa.stattools import adfuller, kpss
-from statsmodels.tsa.ardl import ardl_select_order
-from statsmodels.stats.diagnostic import acorr_breusch_godfrey
-
+from statsmodels.tsa.ardl import ardl_select_order, ARDL
+from statsmodels.stats.diagnostic import acorr_ljungbox
 #01-Setup
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
@@ -61,7 +59,7 @@ frames["unemp"]["unemp_chg"] = frames["unemp"].diff()
 combined_df = frames["gdp"].join(frames["unemp"])
 combined_df = combined_df.dropna()
 
-#stationarity tests--ADF
+#4.1-stationarity tests--ADF
 adf_gdp = adfuller(combined_df["gdp_gr"])
 adf_unemp = adfuller(combined_df["unemp_chg"])
 print(f"P-Value for ADF Test Value for GDP Growth is {adf_gdp[1]}")
@@ -69,7 +67,7 @@ print(f"P-Value for ADF Test Value for Unemployment Change is {adf_unemp[1]}")
 print(adf_gdp[1] < 0.05) #True: H0 is rejected
 print(adf_unemp[1] < 0.05) #True: H0 is rejected
 
-#stationary tests-KPSS
+#4.2-stationary tests-KPSS
 kpss_gdp = kpss(combined_df["gdp_gr"])
 kpss_unemp = kpss(combined_df["unemp_chg"])
 print(f"P-Value for KPSS Test Value for GDP Growth is {kpss_gdp[1]}")
@@ -77,7 +75,7 @@ print(f"P-Value for KPSS Test Value for Unemployment Change is {kpss_unemp[1]}")
 print(kpss_gdp[1] > 0.05) #True: H0 is not rejected
 print(kpss_unemp[1] > 0.05) #True: H0 is not rejected
 
-#ols estimation to extract log-likelihoos, AIC/BIC, rsquared, adjusted r-squared
+#OLS estimation to extract log-likelihoos, AIC/BIC, rsquared, adjusted r-squared
 x = sm.add_constant(combined_df["gdp_gr"]) #our exogenous variable
 y = combined_df["unemp_chg"] #our endegenous variable
 ols = sm.OLS(y, x).fit()
@@ -87,41 +85,39 @@ print(f"BIC: {ols.bic:.4f}") #lower is better
 print(f"R^2: {ols.rsquared:.4f}") 
 print(f"Adjusted R^2: {ols.rsquared_adj:.4f}")
 
-#Since both R^2 values are low anf the AIC/BIC don't mean anything substantial unless compared, we must compute the optimal lag to compare
+#Since both R^2 values are low and the AIC/BIC don't mean anything substantial unless compared, we must compute the optimal lag to compare
 orders_aic = ardl_select_order(combined_df["unemp_chg"], exog=combined_df["gdp_gr"],
-                          maxlag=20, maxorder=20, ic="aic")
+                          maxlag=20, maxorder=20, ic="aic", hold_back=20)
 
 fitted_aic = orders_aic.model.fit()
 print(f"AR Lags(Unemployment Change): {fitted_aic.model.ar_lags}")
 print(f"DL Lags(GDP Growth): {fitted_aic.model.dl_lags}")
 print(fitted_aic.summary())
 
-#Since the aic model introduced 11 lags and started from 1994, i'll cut 11 observations from the bic as well
-orders_bic = ardl_select_order(combined_df["unemp_chg"].iloc[10:], exog=combined_df["gdp_gr"].iloc[10:],
-                               maxlag=20, maxorder=20, ic="bic")
+orders_bic = ardl_select_order(combined_df["unemp_chg"], exog=combined_df["gdp_gr"],
+                               maxlag=20, maxorder=20, ic="bic", hold_back=20)
 
 fitted_bic = orders_bic.model.fit()
 print(f"AR Lags(Unemployment Change): {fitted_bic.model.ar_lags}")
 print(f"DL Lags(GDP Growth): {fitted_bic.model.dl_lags}")
 print(fitted_bic.summary())
 
-aic_scores = pd.to_numeric(orders_aic.aic, errors="coerce").dropna()
-top_aic = aic_scores.sort_values().head(10)
-print(top_aic)
+#BIC and AIC point out different lags and orders; however, Okun's law operates at 1-4 quarters, making ARDL(1, 1) a good specification but it must be verified whether their residuls are white noise or not
+#The results now must be validated through ljung-box test
 
-# lb_aic = fitted_aic.test_serial_correlation(lags=4, model_df=11)
-# print(lb_aic)
+#4.31-Ljung-Box Test BIC(ARDL(1, 1))
+lb = acorr_ljungbox(fitted_bic.resid, lags=[11, 24], return_df=True) #max lag for Ljung-Box is min(10, n/5) which is approximatly 11, 24
+print(lb)
+print(f"LB-BIC(11) p = {lb['lb_pvalue'].iloc[0]:.4f}")
+print(f"LB-BIC(24) p = {lb['lb_pvalue'].iloc[1]:.4f}")
+#since both p-values are below 0.05, our H0 hypothethis which was : residuals are white noise is rejected
 
+#4.32-Ljung-Box Test AIC(ARDL(11, 5))
+lb_aic = acorr_ljungbox(fitted_aic.resid, lags=[11, 24], return_df=True)
+print(lb_aic)
+print(f"LB-AIC(11) p = {lb_aic['lb_pvalue'].iloc[0]:.4f}")
+print(f"LB-AIC(24) p = {lb_aic['lb_pvalue'].iloc[1]:.4f}")
+#since both p-values are above  0.05, our H0 hypothethis which was : residuals are white noise is not rejected
+#Given the results, I choose ARDL(11, 5), no matter how odd it looks, for my estimation since it is statistically correct and there is not theoretical limits to it.
 
-# #since results for ardl(11, 5 using aic method) and ardl(1, 1 using bic method) were contradictory, I'll do a Godfrey test.
-# #Godfrey test requires an ols-like series so i have to refit again.
-
-# df_copy = combined_df.copy()
-# df_copy["unemp_shift_1"] = df_copy["unemp_chg"].shift(1)
-# df_copy["gdp_shift_1"] = df_copy["gdp_gr"].shift(1)
-# df_copy = df_copy.dropna()
-# ols_lag_1 = sm.OLS(df_copy["unemp_shift_1"], df_copy["gdp_shift_1"]).fit()
-# breush_godfrey_1 = acorr_breusch_godfrey(ols_lag_1, nlags=4,
-#                                          result_object=True) #since data is quarterly, i used 4 lags
-# print(breush_godfrey_1)
-# #p values fall below 0.05 therefore, we reject H0 meaning hour residuals are autocorrelated
+print(fitted_bic.resid.shape, fitted_bic.resid.isna().sum())
