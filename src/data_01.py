@@ -3,8 +3,10 @@ import pandas as pd
 import numpy as np
 import statsmodels.api as sm
 from statsmodels.tsa.stattools import adfuller, kpss
-from statsmodels.tsa.ardl import ardl_select_order, ARDL
+from statsmodels.tsa.ardl import ardl_select_order
 from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.stats.stattools import jarque_bera
+
 #01-Setup
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
@@ -67,7 +69,7 @@ print(f"P-Value for ADF Test Value for Unemployment Change is {adf_unemp[1]}")
 print(adf_gdp[1] < 0.05) #True: H0 is rejected
 print(adf_unemp[1] < 0.05) #True: H0 is rejected
 
-#4.2-stationary tests-KPSS
+#4.2-stationarity tests-KPSS
 kpss_gdp = kpss(combined_df["gdp_gr"])
 kpss_unemp = kpss(combined_df["unemp_chg"])
 print(f"P-Value for KPSS Test Value for GDP Growth is {kpss_gdp[1]}")
@@ -118,6 +120,24 @@ print(lb_aic)
 print(f"LB-AIC(11) p = {lb_aic['lb_pvalue'].iloc[0]:.4f}")
 print(f"LB-AIC(24) p = {lb_aic['lb_pvalue'].iloc[1]:.4f}")
 #since both p-values are above  0.05, our H0 hypothethis which was : residuals are white noise is not rejected
-#Given the results, I choose ARDL(11, 5), no matter how odd it looks, for my estimation since it is statistically correct and there is not theoretical limits to it.
+#Given the results, I choose ARDL(11, 5), no matter how odd it looks, for my estimation since it is statistically acceptable and there is not theoretical limits to it.
 
-print(fitted_bic.resid.shape, fitted_bic.resid.isna().sum())
+#4.4 Jarque-Bera
+resid_aic = fitted_aic.resid.dropna()
+print(resid_aic.shape[0]) #confirming the number of residuals
+jb = jarque_bera(resid_aic)
+print(f"JB statistic: {jb[0]:.4f}")
+print(f"JB p-value: {jb[1]:.4f}")
+print(f"Skew: {jb[2]:.4f}") #left tail is heavier, demonstrating more large negative residuals
+print(f"Excess kurtosis: {jb[3]:.4f}") #since the value is > 0, tails are heavier than normal
+#The p-value is < 0.05, meaning H0 hypothetis is rejected; therefore, we basically reject normality of residuals. This; however, does not affect the coefficients
+#Given the potential homoskedasticity, p-values must be recomputed.
+
+#4.5 HAC
+fit_hac = fitted_aic.model.fit(cov_type="HAC", cov_kwds={"maxlags": 11})
+print(fit_hac.summary())
+# Newey-West SEs (cov_type="HAC") valid under heteroskedasticity and
+# autocorrelation. Coefficients unchanged; significance pattern confirmed
+# and strengthened. Robustness check, not a respecification.
+
+
